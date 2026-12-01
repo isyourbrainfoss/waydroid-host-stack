@@ -1,5 +1,6 @@
 //! BlueZ access via bluer (official Rust bindings).
 
+pub mod armset;
 pub mod mgmt;
 
 use std::collections::HashMap;
@@ -44,6 +45,30 @@ pub enum PassiveConnectError {
     Other(anyhow::Error),
 }
 
+/// One passive wait's reference on a kernel auto-connect entry. Released on
+/// disarm/drop (guest closed the socket, timeout, GATT resolved); the kernel
+/// entry itself goes only with the last reference (a held car arm keeps it).
+struct WaitArm {
+    arms: Arc<armset::ArmSet<armset::MgmtBackend>>,
+    key: armset::ArmKey,
+    armed: bool,
+}
+
+impl WaitArm {
+    fn disarm(&mut self) {
+        if self.armed {
+            self.armed = false;
+            self.arms.release(self.key);
+        }
+    }
+}
+
+impl Drop for WaitArm {
+    fn drop(&mut self) {
+        self.disarm();
+    }
+}
+
 #[derive(Clone)]
 pub struct BlueZ {
     inner: Arc<BlueZInner>,
@@ -67,6 +92,9 @@ struct BlueZInner {
     kick: tokio::sync::Notify,
     /// Number of passive waits currently armed (for the kick log line).
     passive_pending: std::sync::atomic::AtomicUsize,
+    /// Kernel LE auto-connect entries (ref-counted) + held car arms while
+    /// the guest keepalive is attached (2026-12-01, see armset.rs).
+    arms: Arc<armset::ArmSet<armset::MgmtBackend>>,
     #[allow(dead_code)]
     adapter_events: broadcast::Sender<AdapterInfo>,
 }
@@ -111,6 +139,35 @@ impl BlueZ {
         }
 
         let (tx, _) = broadcast::channel(64);
+        let powered = adapter.is_powered().await.unwrap_or(true);
+        let arms = Arc::new(armset::ArmSet::new(armset::MgmtBackend, powered));
+        // Bluetooth turned off on the host: drop the held car arms.
+        match adapter.events().await {
+            Ok(events) => {
+                let arms_w = Arc::clone(&arms);
+                tokio::spawn(async move {
+                    let mut events = Box::pin(events);
+                    while let Some(ev) = events.next().await {
+                        if let AdapterEvent::PropertyChanged(bluer::AdapterProperty::Powered(on)) =
+                            ev
+                        {
+                            let a = Arc::clone(&arms_w);
+                            let n = tokio::task::spawn_blocking(move || a.set_host_powered(on))
+                                .await
+                                .unwrap_or(0);
+                            info!(
+                                powered = on,
+                                released = n,
+                                "host adapter Powered changed (held auto-connect arms)"
+                            );
+                        }
+                    }
+                });
+            }
+            Err(e) => {
+                warn!(error = %e, "adapter events unavailable; held arms not dropped on BT off")
+            }
+        }
         Ok(Self {
             inner: Arc::new(BlueZInner {
                 session,
@@ -122,6 +179,7 @@ impl BlueZ {
                 link_up: Mutex::new(HashMap::new()),
                 kick: tokio::sync::Notify::new(),
                 passive_pending: std::sync::atomic::AtomicUsize::new(0),
+                arms,
                 adapter_events: tx,
             }),
         })
@@ -274,6 +332,65 @@ impl BlueZ {
         n
     }
 
+    async fn arms_op<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&armset::ArmSet<armset::MgmtBackend>) -> T + Send + 'static,
+    ) -> Option<T> {
+        let a = Arc::clone(&self.inner.arms);
+        tokio::task::spawn_blocking(move || f(&a)).await.ok()
+    }
+
+    /// Guest HAL keepalive count changed (ipc). 0 = keepalive lost: drop
+    /// every held car arm.
+    pub async fn keepalive_changed(&self, n: usize) {
+        if let Some(released) = self.arms_op(move |a| a.set_keepalive(n)).await {
+            if released > 0 {
+                info!(
+                    released,
+                    "keepalive lost: held LE auto-connect arms released"
+                );
+            }
+        }
+    }
+
+    /// Guest Bluetooth switched on/off (soft-disable). Off drops held arms.
+    pub async fn guest_bluetooth_on(&self, on: bool) {
+        if let Some(released) = self.arms_op(move |a| a.set_guest_on(on)).await {
+            if released > 0 {
+                info!(
+                    released,
+                    "guest Bluetooth off: held LE auto-connect arms released"
+                );
+            }
+        }
+    }
+
+    /// Guest disconnected `id` on purpose: stop holding its auto-connect
+    /// entry (Android drops autoConnect on disconnect, too).
+    pub async fn unhold_auto_connect(&self, id: &str, why: &'static str) {
+        let id = id.to_string();
+        if self.arms_op(move |a| a.unhold(&id)).await == Some(true) {
+            info!(reason = why, "held LE auto-connect arm released");
+        }
+    }
+
+    /// Bridge stopping: drop every held arm (kernel would keep connecting).
+    pub fn release_all_held_blocking(&self, why: &str) {
+        let n = self.inner.arms.release_all_held();
+        if n > 0 {
+            info!(
+                released = n,
+                reason = why,
+                "held LE auto-connect arms released"
+            );
+        }
+    }
+
+    /// Whether the kernel auto-connect entry for `id` is held.
+    pub fn auto_connect_held(&self, id: &str) -> bool {
+        self.inner.arms.is_held(id)
+    }
+
     async fn mark_link_up(&self, id: &str) {
         self.inner
             .link_up
@@ -345,6 +462,22 @@ impl BlueZ {
             timeout,
             std::env::var(CONNECT_SCAN_SECS_ENV).ok().as_deref(),
         );
+
+        // Already connected (e.g. the kernel auto-connected the held car
+        // while no guest request was pending): reuse at once. A connected
+        // peripheral stops advertising, so the scan below would miss it.
+        if let Ok(want) = address.parse::<Address>() {
+            let adapter = self.adapter().await?;
+            if let Some(dev) = self.connected_device(&adapter, want).await {
+                let id = address.to_uppercase();
+                self.inner.devices.lock().await.insert(id.clone(), dev);
+                info!(%id, "LE device already connected — reuse");
+                if self.link_age(&id).await.is_none() {
+                    self.mark_link_up(&id).await;
+                }
+                return Ok((id, 23u32));
+            }
+        }
 
         // Make sure BlueZ has a live Device object for the peer. Background
         // reconnects (e.g. Tesla phone key) arrive with no guest scan running,
@@ -451,8 +584,26 @@ impl BlueZ {
                 .map_err(|e| PassiveConnectError::Other(anyhow!("adapter events: {e}")))?,
         );
         let addr_type = mgmt::mgmt_le_addr_type(proto_address_type);
-        let mut arm = tokio::task::spawn_blocking(move || {
-            mgmt::AutoConnectArm::arm(index, addr_le, addr_type)
+        let key = armset::ArmKey {
+            index,
+            addr: addr_le,
+            addr_type,
+        };
+        let arms = Arc::clone(&self.inner.arms);
+        let id_hold = id.clone();
+        let (mut arm, newly_held) = tokio::task::spawn_blocking(move || {
+            arms.acquire(key)?;
+            // Keepalive attached + BT on: keep the car armed beyond this wait
+            // (survives the routine guest cancels; see armset.rs).
+            let held = arms.hold(&id_hold, key);
+            Ok::<_, mgmt::MgmtError>((
+                WaitArm {
+                    arms,
+                    key,
+                    armed: true,
+                },
+                held,
+            ))
         })
         .await
         .map_err(|e| PassiveConnectError::Other(anyhow!("join: {e}")))?
@@ -460,7 +611,8 @@ impl BlueZ {
             mgmt::MgmtError::Unavailable(m) => PassiveConnectError::Unsupported(m),
             other => PassiveConnectError::Other(anyhow!("{other}")),
         })?;
-        info!(%address, wait_s = wait.as_secs(),
+        info!(%address, wait_s = wait.as_secs(), newly_held,
+              held = self.inner.arms.is_held(&id),
               "connect_le: passive wait (kernel LE auto-connect armed, no active scan)");
 
         let started = tokio::time::Instant::now();
@@ -564,7 +716,8 @@ impl BlueZ {
             }
             arm.disarm();
             info!(outcome, up_ms = up_at.elapsed().as_millis() as u64,
-                  "LE link hold: GATT resolve wait done, auto-connect entry released");
+                  held = me.inner.arms.is_held(&id2),
+                  "LE link hold: GATT resolve wait done, wait reference on auto-connect entry released");
         });
         Ok((id, 23u32))
     }
@@ -703,6 +856,14 @@ impl BlueZ {
             }
         }
         Ok(())
+    }
+
+    /// BlueZ Device1.Connected for `device_id` (false if unknown).
+    pub async fn is_connected(&self, device_id: &str) -> bool {
+        match self.device_for_address(device_id).await {
+            Ok(d) => d.is_connected().await.unwrap_or(false),
+            Err(_) => false,
+        }
     }
 
     pub async fn disconnect(&self, device_id: &str) -> Result<()> {

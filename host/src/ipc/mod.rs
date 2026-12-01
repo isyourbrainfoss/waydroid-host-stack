@@ -162,6 +162,7 @@ async fn handle_client(
                                     let n = KEEPALIVE_CLIENTS.fetch_add(1, Ordering::SeqCst) + 1;
                                     info!(clients = n, "guest HAL keepalive attached");
                                     write_status(&status_dir, n);
+                                    service.keepalive_changed(n).await;
                                 }
                             }
                             _ => {
@@ -232,6 +233,7 @@ async fn handle_client(
             .saturating_sub(1);
         info!(clients = n, "guest HAL keepalive detached");
         write_status(&status_dir, n);
+        service.keepalive_changed(n).await;
     }
     service.release_client_links(link_owner).await;
     if let Some(id) = client_id {

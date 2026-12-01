@@ -120,7 +120,22 @@ async fn main() -> Result<()> {
     }
 
     let server = IpcServer::new(args.socket, service);
-    let result = server.run().await;
+    // SIGTERM/SIGINT (systemctl stop/restart): leave no held kernel LE
+    // auto-connect entry behind, or the kernel keeps connecting the car
+    // with no bridge to hand it to.
+    let bluez_stop = bluez.clone();
+    let result = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut term) => tokio::select! {
+            r = server.run() => r,
+            _ = term.recv() => { info!("SIGTERM: stopping"); Ok(()) }
+            _ = tokio::signal::ctrl_c() => { info!("SIGINT: stopping"); Ok(()) }
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "SIGTERM handler not installed");
+            server.run().await
+        }
+    };
+    bluez_stop.release_all_held_blocking("bridge stopping");
 
     let _ = stop_tx.send(true);
     disc_handle.abort();

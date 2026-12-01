@@ -37,7 +37,7 @@ pub struct BridgeService {
     /// IPC client that owns it. When that client goes away without a
     /// Disconnect (guest HAL cancelled a pending connect mid-attempt, HAL
     /// crash), the host link is dropped instead of dangling.
-    owned_links: Mutex<HashMap<String, u64>>,
+    owned_links: Arc<Mutex<HashMap<String, u64>>>,
     host_version: String,
 }
 
@@ -139,9 +139,14 @@ impl BridgeService {
             next_client_id: std::sync::atomic::AtomicU64::new(1),
             notify_tasks: Arc::new(Mutex::new(HashMap::new())),
             link_watch: Arc::new(Mutex::new(HashMap::new())),
-            owned_links: Mutex::new(HashMap::new()),
+            owned_links: Arc::new(Mutex::new(HashMap::new())),
             host_version,
         }
+    }
+
+    /// Guest HAL keepalive count changed (0 = lost): held arms follow it.
+    pub async fn keepalive_changed(&self, n: usize) {
+        self.bluez.keepalive_changed(n).await;
     }
 
     /// Fresh id for LE-link ownership (one per IPC connection; shares the
@@ -210,6 +215,13 @@ impl BridgeService {
             devs
         };
         for dev in devs {
+            // 2026-12-01: a link that is already down (the guest was told
+            // "link lost") gets no Device1.Disconnect. On a dead link that
+            // call only starts bluetoothd's delayed disconnect, which then
+            // aborts the guest's immediate reconnect
+            // (le-connection-abort-by-local, seen 1-4 s after it), and with
+            // a held auto-connect arm it would kill the kernel's reconnect.
+            let live = self.bluez.is_connected(&dev).await;
             {
                 let mut tasks = self.notify_tasks.lock().await;
                 for k in notify_task_keys_for_device(tasks.keys(), &dev) {
@@ -218,13 +230,23 @@ impl BridgeService {
                     }
                 }
             }
-            let r = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                self.bluez.disconnect(&dev),
-            )
-            .await;
-            info!(device_id = %dev, ok = matches!(r, Ok(Ok(()))),
-                  "guest client gone: dropped its LE link");
+            if live {
+                // Live link dropped because its owner vanished: do not let
+                // the kernel reconnect it behind the guest's back.
+                self.bluez
+                    .unhold_auto_connect(&dev, "owning guest client gone")
+                    .await;
+                let r = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    self.bluez.disconnect(&dev),
+                )
+                .await;
+                info!(device_id = %dev, ok = matches!(r, Ok(Ok(()))),
+                      "guest client gone: dropped its LE link");
+            } else {
+                info!(device_id = %dev,
+                      "guest client gone: its LE link is already down, no disconnect");
+            }
             self.emit(event_envelope(event::Payload::ConnectionState(
                 ConnectionStateEvent {
                     device_id: dev.clone(),
@@ -250,6 +272,7 @@ impl BridgeService {
         let sinks = self.event_sinks.clone();
         let tasks = self.notify_tasks.clone();
         let watch = self.link_watch.clone();
+        let owned = self.owned_links.clone();
         let dev = device_id.to_string();
         let key2 = key.clone();
         let threshold = crate::linkpolicy::early_drop_threshold(
@@ -296,7 +319,12 @@ impl BridgeService {
                         }
                     }
                 }
-                info!(device_id = %dev, "LE link lost (BlueZ Connected=false): telling guest");
+                info!(device_id = %dev, held = bluez.auto_connect_held(&dev),
+                      "LE link lost (BlueZ Connected=false): telling guest");
+                // The owner's link is gone. A kernel auto-reconnect (held
+                // arm) is a new link the old client must not tear down when
+                // it closes its socket.
+                owned.lock().await.remove(&key2);
                 {
                     let mut t = tasks.lock().await;
                     for k in notify_task_keys_for_device(t.keys(), &dev) {
@@ -387,6 +415,9 @@ impl BridgeService {
                     .bluez
                     .power_policy()
                     .set_guest_powered(req.powered, req.force_host);
+                self.bluez
+                    .guest_bluetooth_on(!self.bluez.power_policy().guest_soft_disabled())
+                    .await;
                 if let Some(powered) = host_change {
                     if let Err(e) = self.bluez.set_powered_host(powered).await {
                         return Ok(Some(err_response(
@@ -536,6 +567,12 @@ impl BridgeService {
                 }
             }
             request::Op::Disconnect(req) => {
+                // Explicit guest disconnect cancels autoConnect (as on
+                // Android): release the held arm first, so the kernel does
+                // not reconnect right after the disconnect.
+                self.bluez
+                    .unhold_auto_connect(&req.device_id, "guest disconnect")
+                    .await;
                 // Guest-initiated: it already knows; do not echo a "link lost".
                 if let Some(h) = self
                     .link_watch

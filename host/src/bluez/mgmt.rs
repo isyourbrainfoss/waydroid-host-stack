@@ -240,43 +240,6 @@ pub fn remove_device(index: u16, addr: [u8; 6], addr_type: u8) -> Result<(), Mgm
     )
 }
 
-/// RAII arm: on drop the peer is removed from the auto-connect list again,
-/// also when the waiting request is cancelled (guest socket closed).
-pub struct AutoConnectArm {
-    index: u16,
-    addr: [u8; 6],
-    addr_type: u8,
-    armed: bool,
-}
-
-impl AutoConnectArm {
-    pub fn arm(index: u16, addr: [u8; 6], addr_type: u8) -> Result<Self, MgmtError> {
-        add_auto_connect(index, addr, addr_type)?;
-        Ok(Self {
-            index,
-            addr,
-            addr_type,
-            armed: true,
-        })
-    }
-
-    /// Disarm now (idempotent).
-    pub fn disarm(&mut self) {
-        if self.armed {
-            self.armed = false;
-            if let Err(e) = remove_device(self.index, self.addr, self.addr_type) {
-                tracing::warn!(error = %e, "passive auto-connect: disarm failed");
-            }
-        }
-    }
-}
-
-impl Drop for AutoConnectArm {
-    fn drop(&mut self) {
-        self.disarm();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

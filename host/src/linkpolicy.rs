@@ -68,7 +68,7 @@ pub fn drop_action(
 /// Content of /run/waydroid-bt/features (lets tesla-frunk-root.sh check that
 /// the running bridge handles SIGUSR1 before sending it).
 pub fn features_line(pid: u32) -> String {
-    format!("kick-usr1 early-drop-reconnect pid={pid}\n")
+    format!("kick-usr1 early-drop-reconnect le-autoconnect-held pid={pid}\n")
 }
 
 #[cfg(test)]
@@ -114,6 +114,6 @@ mod tests {
 
     #[test]
     fn features_line_has_marker_and_pid() {
-        assert_eq!(features_line(42), "kick-usr1 early-drop-reconnect pid=42\n");
+        assert_eq!(features_line(42), "kick-usr1 early-drop-reconnect le-autoconnect-held pid=42\n");
     }
 }
