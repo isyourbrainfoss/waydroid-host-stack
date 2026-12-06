@@ -429,8 +429,16 @@ fn score_freeze_path(path: &Path) -> u32 {
     score
 }
 
+/// Only the LXC payload cgroup is frozen by Waydroid. Service cgroups such as
+/// the user's waydroid-session.service or lxc.monitor.waydroid also match the
+/// name walk but never freeze, so they must never be watched.
+fn is_payload_freeze_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.contains("lxc.payload") || s.contains("/lxc/waydroid/")
+}
+
 fn consider(best: &mut Option<(u32, PathBuf)>, path: PathBuf) {
-    if !file_is_freeze_source(&path) {
+    if !is_payload_freeze_path(&path) || !file_is_freeze_source(&path) {
         return;
     }
     let score = score_freeze_path(&path);
@@ -847,5 +855,18 @@ fn main() {
                 last_fix = Some(fix);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod freeze_path_tests {
+    use std::path::Path;
+    #[test]
+    fn only_lxc_payload_paths_are_freeze_sources() {
+        assert!(super::is_payload_freeze_path(Path::new("/sys/fs/cgroup/lxc.payload.waydroid/cgroup.events")));
+        assert!(super::is_payload_freeze_path(Path::new("/sys/fs/cgroup/system.slice/waydroid-container.service/lxc/waydroid/cgroup.events")));
+        assert!(!super::is_payload_freeze_path(Path::new("/sys/fs/cgroup/user.slice/user-60434.slice/user@60434.service/app.slice/waydroid-session.service/cgroup.events")));
+        assert!(!super::is_payload_freeze_path(Path::new("/sys/fs/cgroup/lxc.monitor.waydroid/cgroup.events")));
+        assert!(!super::is_payload_freeze_path(Path::new("/sys/fs/cgroup/system.slice/waydroid-container.service/cgroup.events")));
     }
 }
