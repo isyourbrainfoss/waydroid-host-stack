@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- /system/etc/sysconfig/waydroid-gnss.xml
+     Lets the priv-app reflect on @SystemApi (addProviderRequestListener). -->
+<config>
+    <hidden-api-whitelisted-app package="io.github.isyourbrainfoss.waydroid.gnss"/>
+</config>

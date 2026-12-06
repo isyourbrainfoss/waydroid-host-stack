@@ -29,3 +29,6 @@
 /tmp/
 /out/
 /artifacts/
+
+# GNSS guest build: dex, unsigned apk, throwaway test keystore
+/guest/gnss-app/build/
