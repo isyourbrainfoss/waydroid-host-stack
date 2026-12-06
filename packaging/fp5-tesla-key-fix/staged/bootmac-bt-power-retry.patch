@@ -1,0 +1,24 @@
+--- a/usr/bin/bootmac
++++ b/usr/bin/bootmac
+@@ -186,8 +186,18 @@
+     fi
+ 
+     if [ -n "$BT_RFKILL_UNBLOCKED" ]; then
+         log "restoring Bluetooth rfkill state to unblocked"
+         rfkill unblock bluetooth
+-        yes | btmgmt -i "$BT_INTERFACE" power on
++        # `public-addr` makes the kernel re-register the controller (new index),
++        # so an immediate `power on` fails with "Invalid Index (0x11)". Retry
++        # until the index is back and the controller is powered.
++        timeout=0
++        while [ $timeout -lt "$BT_TIMEOUT" ]; do
++            yes | btmgmt -i "$BT_INTERFACE" power on >/dev/null 2>&1
++            if btmgmt -i "$BT_INTERFACE" info 2>/dev/null | grep -i "current settings" | grep -qw powered; then
++                break
++            fi
++            sleep 1
++            timeout=$((timeout + 1))
++        done
+     fi
+ }
+ 

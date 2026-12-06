@@ -1,0 +1,5 @@
+a0cfeb7ce860ea4e33d0110f9211b7b3c6bdfae25720f0e0a6ffc2bff40f4ffb  files/README-bt-boot-power.md
+3fe4e67fd04ca3653aeec3e617dd238080057eda8921abb8601b5cff95417b3c  files/fp5-bt-boot-power
+de346545822b1583008155d3b2737813b014f22d2f522d4226697cd07215d715  files/fp5-bt-boot-power.service
+64cf7c7b38eda305ee01e31e61a06738118f6cd86bbdea38180f2477d7c9a8c7  files/waydroid-bt-host
+fc54c183181e7c03897129c560708a2aa44c2064b1031e5f3e49025333f7b3c1  rollback.sh

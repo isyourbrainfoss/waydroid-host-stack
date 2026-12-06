@@ -1,0 +1,60 @@
+#!/bin/sh
+# FP5: make sure Bluetooth is unblocked and powered once boot-time setup is done.
+#
+# Why: bootmac-bluetooth sets the public address with `btmgmt public-addr`; on the
+# unconfigured WCN6750 the kernel then re-registers the controller, so its immediate
+# `btmgmt power on` hits "Invalid Index (0x11)". It also only restores rfkill/power
+# when its snapshot saw bluetooth "unblocked". If that snapshot is empty (6 Dec 2026:
+# boot at 09:55) nothing powers the adapter and the Tesla phone key has no radio until
+# someone toggles Bluetooth. This waits for the controller to settle, then unblocks and
+# powers it (retrying on Invalid Index).
+#
+# Opt out (keep Bluetooth off across boots): touch /etc/fp5/bt-boot-power/keep-off
+# Read-only state: fp5-bt-boot-power --status
+set -u
+R=${FP5_TEST_ROOT:-}
+IF=${BT_INTERFACE:-hci0}
+PATH=/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+log() { echo "fp5-bt-boot-power: $*"; logger -t fp5-bt-boot-power "$*" 2>/dev/null || true; }
+powered() { btmgmt -i "$IF" info 2>/dev/null | grep -i 'current settings' | grep -qw powered; }
+blocked() { rfkill -n -r -o TYPE,SOFT 2>/dev/null | grep '^bluetooth' | grep -qw blocked; }
+
+if [ "${1:-}" = "--status" ]; then
+  p=no; powered && p=yes
+  b=no; blocked && b=yes
+  echo "powered=$p soft_blocked=$b"
+  exit 0
+fi
+
+if [ -e "$R/etc/fp5/bt-boot-power/keep-off" ]; then
+  log "keep-off marker present: leaving Bluetooth as it is"
+  exit 0
+fi
+
+# 1. controller present (up to 60 s)
+n=0
+while [ ! -e "$R/sys/class/bluetooth/$IF" ] && [ $n -lt 30 ]; do sleep 2; n=$((n + 1)); done
+[ -e "$R/sys/class/bluetooth/$IF" ] || { log "no $IF after 60 s: giving up"; exit 0; }
+
+# 2. wait for bootmac-bluetooth (oneshot) to finish if it is running
+n=0
+while [ "$(systemctl is-active bootmac-bluetooth.service 2>/dev/null)" = activating ] && [ $n -lt 30 ]; do
+  sleep 1; n=$((n + 1))
+done
+
+# 3. unblock + power on; the index may be re-registering, so retry on Invalid Index
+n=0
+while [ $n -lt 15 ]; do
+  if powered && ! blocked; then
+    [ $n -gt 0 ] && log "Bluetooth powered after $n retries"
+    [ $n -eq 0 ] && log "Bluetooth already powered, nothing to do"
+    exit 0
+  fi
+  if blocked; then log "rfkill soft-blocked: unblocking"; rfkill unblock bluetooth; fi
+  yes | btmgmt -i "$IF" power on >/dev/null 2>&1
+  sleep 2
+  n=$((n + 1))
+done
+if powered; then log "Bluetooth powered"; exit 0; fi
+log "Bluetooth still not powered after 15 tries (30 s)"
+exit 0

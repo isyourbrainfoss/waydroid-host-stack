@@ -1,0 +1,16 @@
+[Unit]
+Description=FP5 Bluetooth: unblock and power on after boot-time MAC setup (retries Invalid Index)
+Documentation=file:///etc/fp5/bt-boot-power/README.md
+# Order after the unit that changes the controller address and after bluetoothd.
+# Does not require them: it must also run when bootmac fails.
+After=bootmac-bluetooth.service bluetooth.service
+# Do not order against waydroid or Tesla units.
+
+[Service]
+Type=oneshot
+ExecStart=/etc/fp5/bt-boot-power/fp5-bt-boot-power
+TimeoutStartSec=150
+SyslogIdentifier=fp5-bt-boot-power
+
+[Install]
+WantedBy=bluetooth.target
