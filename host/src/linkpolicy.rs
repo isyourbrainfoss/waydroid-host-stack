@@ -65,10 +65,67 @@ pub fn drop_action(
     }
 }
 
+/// A guest Disconnect that arrives within this long after the bridge saw the
+/// link drop (or finished the early reconnect) belongs to the OLD link.
+pub const STALE_DISCONNECT_GRACE: Duration = Duration::from_secs(5);
+
+/// How to treat a guest `Disconnect` IPC (FP5, 6 Dec 2026).
+///
+/// Field data (6 Dec): the guest HAL sends Disconnect for a link the car had
+/// already dropped (or while the bridge's early reconnect ran). Honouring it
+/// released the held kernel LE auto-connect arm and aborted the early-reconnect
+/// watcher, so the phone key never got the car back. Only a Disconnect on a
+/// live, settled link is a real app/user key-off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisconnectKind {
+    /// Link already down: nothing to disconnect, keep the arm and the watcher.
+    Dead,
+    /// Early-reconnect in progress: keep the arm and the watcher.
+    Reconnecting,
+    /// New link right after a drop/reconnect: the request is for the old link.
+    StaleAfterDrop,
+    /// Live link in use/settled: real key-off (unhold + Device1.Disconnect).
+    Real,
+}
+
+impl DisconnectKind {
+    pub fn is_real(self) -> bool {
+        self == DisconnectKind::Real
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DisconnectKind::Dead => "dead-link",
+            DisconnectKind::Reconnecting => "early-reconnect-running",
+            DisconnectKind::StaleAfterDrop => "stale-after-drop",
+            DisconnectKind::Real => "real",
+        }
+    }
+}
+
+pub fn disconnect_kind(
+    connected: bool,
+    reconnecting: bool,
+    since_drop: Option<Duration>,
+    notify_streams: usize,
+) -> DisconnectKind {
+    if reconnecting {
+        return DisconnectKind::Reconnecting;
+    }
+    if !connected {
+        return DisconnectKind::Dead;
+    }
+    match since_drop {
+        Some(d) if d <= STALE_DISCONNECT_GRACE && notify_streams == 0 => {
+            DisconnectKind::StaleAfterDrop
+        }
+        _ => DisconnectKind::Real,
+    }
+}
+
 /// Content of /run/waydroid-bt/features (lets tesla-frunk-root.sh check that
 /// the running bridge handles SIGUSR1 before sending it).
 pub fn features_line(pid: u32) -> String {
-    format!("kick-usr1 early-drop-reconnect le-autoconnect-held pid={pid}\n")
+    format!("kick-usr1 early-drop-reconnect le-autoconnect-held disconnect-keeps-arm pid={pid}\n")
 }
 
 #[cfg(test)]
@@ -114,6 +171,39 @@ mod tests {
 
     #[test]
     fn features_line_has_marker_and_pid() {
-        assert_eq!(features_line(42), "kick-usr1 early-drop-reconnect le-autoconnect-held pid=42\n");
+        assert_eq!(features_line(42), "kick-usr1 early-drop-reconnect le-autoconnect-held disconnect-keeps-arm pid=42\n");
+    }
+
+    #[test]
+    fn disconnect_on_dead_link_is_not_real() {
+        let k = disconnect_kind(false, false, None, 0);
+        assert_eq!(k, DisconnectKind::Dead);
+        assert!(!k.is_real());
+        // even with streams or a recent drop
+        assert_eq!(disconnect_kind(false, false, Some(Duration::from_secs(60)), 2), DisconnectKind::Dead);
+    }
+
+    #[test]
+    fn disconnect_during_early_reconnect_is_not_real() {
+        // reconnecting wins over everything, also a (momentarily) connected link
+        assert_eq!(disconnect_kind(true, true, None, 0), DisconnectKind::Reconnecting);
+        assert_eq!(disconnect_kind(false, true, Some(Duration::ZERO), 0), DisconnectKind::Reconnecting);
+    }
+
+    #[test]
+    fn disconnect_right_after_drop_is_stale() {
+        assert_eq!(disconnect_kind(true, false, Some(Duration::from_millis(800)), 0), DisconnectKind::StaleAfterDrop);
+        assert_eq!(disconnect_kind(true, false, Some(STALE_DISCONNECT_GRACE), 0), DisconnectKind::StaleAfterDrop);
+    }
+
+    #[test]
+    fn real_keyoff_on_live_settled_link() {
+        // never dropped
+        assert!(disconnect_kind(true, false, None, 0).is_real());
+        assert!(disconnect_kind(true, false, None, 3).is_real());
+        // dropped long ago, link live again
+        assert!(disconnect_kind(true, false, Some(Duration::from_secs(60)), 0).is_real());
+        // link in use (notify streams) is a real key-off even right after a drop
+        assert!(disconnect_kind(true, false, Some(Duration::from_millis(500)), 1).is_real());
     }
 }

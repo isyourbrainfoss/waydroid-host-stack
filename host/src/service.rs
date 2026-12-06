@@ -1,8 +1,8 @@
 //! Request dispatch: protocol ops → BlueZ + policy.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -38,6 +38,10 @@ pub struct BridgeService {
     /// Disconnect (guest HAL cancelled a pending connect mid-attempt, HAL
     /// crash), the host link is dropped instead of dangling.
     owned_links: Arc<Mutex<HashMap<String, u64>>>,
+    /// Devices whose early-reconnect is running right now (upper case).
+    reconnecting: Arc<Mutex<HashSet<String>>>,
+    /// When the link watcher last saw a drop / finished a reconnect.
+    last_drop: Arc<Mutex<HashMap<String, Instant>>>,
     host_version: String,
 }
 
@@ -140,6 +144,8 @@ impl BridgeService {
             notify_tasks: Arc::new(Mutex::new(HashMap::new())),
             link_watch: Arc::new(Mutex::new(HashMap::new())),
             owned_links: Arc::new(Mutex::new(HashMap::new())),
+            reconnecting: Arc::new(Mutex::new(HashSet::new())),
+            last_drop: Arc::new(Mutex::new(HashMap::new())),
             host_version,
         }
     }
@@ -273,6 +279,8 @@ impl BridgeService {
         let tasks = self.notify_tasks.clone();
         let watch = self.link_watch.clone();
         let owned = self.owned_links.clone();
+        let reconnecting = self.reconnecting.clone();
+        let last_drop = self.last_drop.clone();
         let dev = device_id.to_string();
         let key2 = key.clone();
         let threshold = crate::linkpolicy::early_drop_threshold(
@@ -286,6 +294,7 @@ impl BridgeService {
                     watch.lock().await.remove(&key2);
                     return;
                 }
+                last_drop.lock().await.insert(key2.clone(), Instant::now());
                 let age = bluez.link_age(&dev).await;
                 let streams = notify_task_keys_for_device(tasks.lock().await.keys(), &dev).len();
                 let action = crate::linkpolicy::drop_action(
@@ -303,10 +312,13 @@ impl BridgeService {
                 if action == crate::linkpolicy::DropAction::Reconnect {
                     retried = true;
                     let t0 = tokio::time::Instant::now();
-                    match bluez
+                    reconnecting.lock().await.insert(key2.clone());
+                    let res = bluez
                         .connect_le(&dev, crate::linkpolicy::EARLY_RECONNECT_TIMEOUT_MS)
-                        .await
-                    {
+                        .await;
+                    reconnecting.lock().await.remove(&key2);
+                    last_drop.lock().await.insert(key2.clone(), Instant::now());
+                    match res {
                         Ok(_) => {
                             info!(device_id = %dev, after_ms = t0.elapsed().as_millis() as u64,
                                   "early drop: active reconnect ok, guest keeps its link");
@@ -339,6 +351,7 @@ impl BridgeService {
                     let _ = tx.send(env.clone()).await;
                 }
                 watch.lock().await.remove(&key2);
+                reconnecting.lock().await.remove(&key2);
                 return;
             }
         });
@@ -567,19 +580,53 @@ impl BridgeService {
                 }
             }
             request::Op::Disconnect(req) => {
-                // Explicit guest disconnect cancels autoConnect (as on
-                // Android): release the held arm first, so the kernel does
-                // not reconnect right after the disconnect.
+                let dkey = req.device_id.to_ascii_uppercase();
+                let connected = self.bluez.is_connected(&req.device_id).await;
+                let reconnecting = self.reconnecting.lock().await.contains(&dkey);
+                let since_drop = self.last_drop.lock().await.get(&dkey).map(|t| t.elapsed());
+                let streams =
+                    notify_task_keys_for_device(self.notify_tasks.lock().await.keys(), &req.device_id)
+                        .len();
+                let kind = crate::linkpolicy::disconnect_kind(
+                    connected,
+                    reconnecting,
+                    since_drop,
+                    streams,
+                );
+                if !kind.is_real() {
+                    // Dead / early-dropped / reconnecting link: the guest's
+                    // Disconnect is for a link that is already gone. Keep
+                    // the held LE auto-connect arm and the early-reconnect
+                    // watcher; do not issue Device1.Disconnect (its delayed
+                    // abort would kill the next connect, le-connection-
+                    // abort-by-local).
+                    info!(device_id = %req.device_id, kind = kind.as_str(),
+                          held = self.bluez.auto_connect_held(&req.device_id),
+                          "guest disconnect ignored for arm/watcher (link not live)");
+                    if kind == crate::linkpolicy::DisconnectKind::Dead {
+                        self.emit(event_envelope(event::Payload::ConnectionState(
+                            ConnectionStateEvent {
+                                device_id: req.device_id.clone(),
+                                address: None,
+                                state: ConnectionState::Disconnected as i32,
+                                reason: "guest disconnect (link already down)".into(),
+                            },
+                        )))
+                        .await;
+                    }
+                    return Ok(Some(ok_response(
+                        request_id,
+                        response::Result::Disconnect(waydroid_bt_protocol::DisconnectResponse {}),
+                    )));
+                }
+                // Real app/user key-off on a live link cancels autoConnect
+                // (as on Android): release the held arm first, so the kernel
+                // does not reconnect right after the disconnect.
                 self.bluez
                     .unhold_auto_connect(&req.device_id, "guest disconnect")
                     .await;
                 // Guest-initiated: it already knows; do not echo a "link lost".
-                if let Some(h) = self
-                    .link_watch
-                    .lock()
-                    .await
-                    .remove(&req.device_id.to_ascii_uppercase())
-                {
+                if let Some(h) = self.link_watch.lock().await.remove(&dkey) {
                     h.abort();
                 }
                 match self.bluez.disconnect(&req.device_id).await {
