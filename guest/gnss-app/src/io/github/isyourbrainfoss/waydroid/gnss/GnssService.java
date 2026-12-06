@@ -181,7 +181,7 @@ public final class GnssService extends Service {
     private void registerListeners() throws Exception {
         final Class<?> iface = Class.forName("android.location.provider.ProviderRequest$ChangedListener");
         Method add = locationManager.getClass().getMethod(
-                "addProviderRequestListener", Executor.class, iface);
+                "addProviderRequestChangedListener", Executor.class, iface);
         Object listener = Proxy.newProxyInstance(
                 iface.getClassLoader(),
                 new Class<?>[] {iface},

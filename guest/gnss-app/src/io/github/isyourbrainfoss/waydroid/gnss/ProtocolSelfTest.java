@@ -24,6 +24,10 @@ public final class ProtocolSelfTest {
         eq(1_000L, both.intervalMs, "min interval");
         eq("DEMAND active=1 interval_ms=1000 gps=1", Protocol.formatDemand(both), "both demand");
 
+        DemandTracker bg = new DemandTracker();
+        bg.set("network", DemandTracker.Request.active(24L * 3600L * 1000L));
+        eq(false, bg.compute().active, "slow network (twilight 24 h) ignored");
+
         tracker.set("fused", DemandTracker.Request.active(100));
         eq(1_000L, tracker.compute().intervalMs, "fused ignored");
 

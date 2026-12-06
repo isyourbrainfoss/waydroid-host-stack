@@ -5,6 +5,12 @@ package io.github.isyourbrainfoss.waydroid.gnss;
  * Fused requests are ignored here; Android mirrors them onto gps/network.
  */
 public final class DemandTracker {
+    /**
+     * Network requests slower than this are background housekeeping (e.g. the
+     * system twilight service asks network every 24 h) and must not start GNSS.
+     */
+    public static final long NETWORK_MAX_INTERVAL_MS = 5L * 60L * 1000L;
+
     public static final class Request {
         public final boolean active;
         public final long intervalMs;
@@ -43,7 +49,7 @@ public final class DemandTracker {
 
     public Protocol.Demand compute() {
         boolean g = gps.active;
-        boolean n = network.active;
+        boolean n = network.active && network.intervalMs <= NETWORK_MAX_INTERVAL_MS;
         if (!g && !n) {
             return new Protocol.Demand(false, 0, false);
         }
