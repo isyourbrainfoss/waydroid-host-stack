@@ -113,7 +113,8 @@ public final class GnssService extends Service {
                 listenersRegistered = true;
                 Log.i(TAG, "provider listeners registered");
             } catch (Throwable t) {
-                Log.w(TAG, "location setup not ready: " + t);
+                Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) ? t.getCause() : t;
+                Log.w(TAG, "location setup not ready: " + c);
                 if (!sleep(backoff)) {
                     return;
                 }
@@ -130,7 +131,13 @@ public final class GnssService extends Service {
                 Log.w(TAG, "no AppOpsManager");
                 return;
             }
+            if (ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), PKG)
+                    == AppOpsManager.MODE_ALLOWED) {
+                return; // already granted (host appops fallback or an earlier run)
+            }
             // setMode(String, int, String, int) is @SystemApi and is not in android.jar.
+            // MANAGE_APP_OPS_MODES is not grantable to a priv-app on A13; the host
+            // installer/post step grants the appop instead (see docs).
             java.lang.reflect.Method setMode = AppOpsManager.class.getMethod(
                     "setMode", String.class, int.class, String.class, int.class);
             setMode.invoke(ops, AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), PKG,
@@ -188,7 +195,20 @@ public final class GnssService extends Service {
                 new java.lang.reflect.InvocationHandler() {
                     @Override
                     public Object invoke(Object proxy, Method method, Object[] args) {
-                        if ("onProviderRequestChanged".equals(method.getName())
+                        // ListenerTransportManager keys listeners in a map, so the
+                        // proxy must answer the Object methods (null -> NPE before).
+                        String mn = method.getName();
+                        if ("hashCode".equals(mn) && (args == null || args.length == 0)) {
+                            return System.identityHashCode(proxy);
+                        }
+                        if ("equals".equals(mn) && args != null && args.length == 1) {
+                            return proxy == args[0];
+                        }
+                        if ("toString".equals(mn) && (args == null || args.length == 0)) {
+                            return "WaydroidGnssProviderRequestListener@"
+                                    + Integer.toHexString(System.identityHashCode(proxy));
+                        }
+                        if ("onProviderRequestChanged".equals(mn)
                                 && args != null && args.length >= 2 && args[0] instanceof String) {
                             final String provider = (String) args[0];
                             final Object request = args[1];
