@@ -83,26 +83,29 @@ Both refuse to run unless `system.img` reports SDK 33 / build id `TQ3A*`.
 apk-installed. The NFC installer reports this and keeps push/fixture/last-tag
 delivery; live tags need neard from the image or a sysext.
 
-## Location (root path, no sudo -n)
+## Location (on demand)
 
-`install-host-system.sh` installs two root units that replace the user-level
-`waydroid-gps-forward` loop's `sudo -n waydroid shell` calls (and its python3
-GeoClue reader, which image-based hosts lack):
+Always-on GeoClue (`waydroid-geoclue-fix` + `waydroid-gps-inject`) keeps
+ModemManager `gps-nmea` running and blocks deep sleep. The replacement is
+`waydroid-gnss-host` plus the privileged guest app: GeoClue starts at EXACT
+only while Android requests `gps` or `network`, and stops after a short
+linger (also on guest disconnect and on container freeze). Install and the
+verification steps are in `docs/gps-forward.md`.
 
-- `waydroid-geoclue-fix.service` — `waydroid-geoclue-fix` keeps a GeoClue2 client
-  (DesktopId `waydroid-gps-forward`, allowed via
-  `/etc/geoclue/conf.d/90-waydroid-host-stack.conf`) and writes every update to
-  `/run/waydroid-host-stack/gps-fix`. GeoClue picks GNSS from ModemManager when
-  available (works without a SIM on OnePlus 6 once
-  `mmcli -m any --location-enable-gps-nmea` is set), else WiFi/IP via BeaconDB.
-- `waydroid-gps-inject.service` — `waydroid-gps-inject.sh loop` injects that fix
-  into the guest's `gps`/`network` test providers via `lxc-attach` only when it
-  changes (keepalive 30 s); no python `waydroid` CLI per tick. The test
-  providers are created as soon as Android has booted (`sys.boot_completed`),
-  before the first host fix, so apps see `gps`/`network` right away
-  (`waydroid-gps-inject.sh setup` does this step by hand).
+```sh
+sudo sh scripts/install-gnss-on-demand.sh
+```
 
-The user loop idles automatically while the root injector is active.
+That disables the two legacy units. Do not enable them again beside
+`waydroid-gnss-host`. `install-host-system.sh` will not turn them back on
+while the on-demand unit is enabled. `do-root-install.sh` skips the
+always-on `mmcli --location-enable-gps-nmea` step when
+`waydroid-gnss-host` is already active.
+
+The legacy units are still staged for rollback. They wrote
+`/run/waydroid-host-stack/gps-fix` and injected it with `lxc-attach`. The
+on-demand daemon still writes that file for compatibility; the guest app
+injects over the unix socket instead.
 
 Diagnostics: `sudo sh scripts/do-root-install.sh --diag` writes
 `~/waydroid-bt-diag-<UTC>.txt` (+ `.logcat.gz`).

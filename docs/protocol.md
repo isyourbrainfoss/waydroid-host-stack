@@ -65,3 +65,10 @@ sudo nsenter -t $(sudo lxc-info -P /var/lib/waydroid/lxc -n waydroid -pH) -m -- 
 ```
 
 Success lines include `PING_OK`, `ADAPTER_OK powered=true`, and `PROBE_OK`.
+
+## GNSS demand (separate protocol)
+
+Location on demand does not use this envelope. The guest app and
+`waydroid-gnss-host` speak newline-delimited text on
+`/run/waydroid-gnss/host.sock`. Spec: `protocol/gnss-v1.md`.
+Design: `docs/gps-forward.md`.

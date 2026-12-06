@@ -1,5 +1,6 @@
 # Field stack changelog (recent)
 
+- GNSS on demand: privileged guest app reports gps/network provider demand and injects fixes; `waydroid-gnss-host` starts GeoClue at EXACT only while that demand is active (10 s linger, stop on disconnect or container freeze). Install disables `waydroid-geoclue-fix` + `waydroid-gps-inject` and removes the FP5 accuracy drop-in. See `docs/gps-forward.md`.
 - GPS: city-level GeoClue never injected when any last-known exists (including stale garage fix)
 - `phone-field-ready` auto-runs half-boot recovery (opt out: `--no-fix-half-boot`)
 - Docs: Soft HCI is the shipped field LE path; Strategy A (`IBluetooth`/`IBluetoothGatt` → BlueZ) is cleanup, not current stack
