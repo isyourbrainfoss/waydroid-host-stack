@@ -1,0 +1,33 @@
+[Unit]
+Description=On-demand GeoClue GNSS for Waydroid
+Documentation=https://github.com/isyourbrainfoss/waydroid-host-stack/blob/main/docs/gps-forward.md
+After=dbus.service geoclue.service
+Wants=geoclue.service
+# GeoClue's agent may not be up yet at boot. Restart until a session exists.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# GeoClue authorizes through the user's session agent (Phosh). Start() as root
+# never replies. The installer substitutes the Waydroid session user (a name,
+# or a numeric uid when getent has no name).
+User=@WAYDROID_USER@
+ExecStart=@BINDIR@/waydroid-gnss-host --socket /run/waydroid-gnss/host.sock --out /run/waydroid-host-stack/gps-fix --linger-s 10
+Restart=always
+RestartSec=5
+# 0755, not 0700: the guest app's uid is assigned by Android and is not this
+# user. The socket itself is created mode 0666 by the daemon (see docs).
+RuntimeDirectory=waydroid-gnss waydroid-host-stack
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/run/waydroid-gnss /run/waydroid-host-stack
+# ProtectControlGroups and ProtectKernelTunables are left unset so the daemon
+# can inotify the Waydroid freezer file under /sys/fs/cgroup.
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

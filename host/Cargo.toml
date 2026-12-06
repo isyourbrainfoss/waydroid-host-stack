@@ -21,6 +21,10 @@ path = "src/bin/waydroid-bt-jni-patch.rs"
 name = "waydroid-geoclue-fix"
 path = "src/bin/waydroid-geoclue-fix.rs"
 
+[[bin]]
+name = "waydroid-gnss-host"
+path = "src/bin/waydroid-gnss-host.rs"
+
 [dependencies]
 waydroid_bt_protocol = { workspace = true }
 anyhow = { workspace = true }
