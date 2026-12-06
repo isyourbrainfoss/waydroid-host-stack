@@ -1,4 +1,10 @@
 #!/bin/sh
+# LEGACY. GNSS-on-demand (waydroid-gnss-host + the privileged guest app)
+# replaces this loop: the guest injects fixes itself, and the host stops
+# GeoClue when Android is not requesting location. install-gnss-on-demand.sh
+# disables waydroid-gps-inject.service. This script remains for rollback and
+# for tests/gps-inject-selftest.sh.
+#
 # Root loop: inject the host fix (written by waydroid-geoclue-fix) into the
 # Waydroid guest's location test providers. Replaces the `sudo -n waydroid shell`
 # path of the user-level waydroid-gps-forward loop.

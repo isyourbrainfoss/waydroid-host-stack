@@ -207,20 +207,25 @@ if [ "$MODE" = fixbt ]; then
 fi
 
 if [ "$MODE" != fixbt ]; then
-step "9/11 location: root GeoClue reader + injector (replaces sudo -n user loop)"
-# The user loop idles itself when the root injector is active; also stop it now.
+step "9/11 location"
+# The user loop idles itself when a root injector is active; also stop it now.
 as_user systemctl --user disable --now waydroid-gps-forward.service 2>/dev/null || true
-systemctl is-active --quiet waydroid-geoclue-fix.service || { journalctl -u waydroid-geoclue-fix -n 20 --no-pager; PROBLEMS="$PROBLEMS geoclue-fix-not-active"; }
-# Ask ModemManager for GNSS too (works without SIM here; GeoClue's modem-gps uses it).
-mmcli -m any --location-enable-gps-nmea --location-enable-gps-raw 2>&1 || echo "WARN: mmcli GNSS enable failed (GeoClue WiFi/IP fallback still works)"
-i=0
-while [ ! -s /run/waydroid-host-stack/gps-fix ] && [ "$i" -lt 60 ]; do i=$((i + 2)); sleep 2; done
-echo "host fix: $(cat /run/waydroid-host-stack/gps-fix 2>/dev/null || echo NONE)"
-whs_container_thaw || PROBLEMS="$PROBLEMS container-not-running"
-if "$SBINDIR/waydroid-gps-inject.sh" once; then
-	gsh 'dumpsys location | grep -iE "last location|test provider|gps provider" | head -12' || true
+if systemctl is-active --quiet waydroid-gnss-host.service; then
+	echo "waydroid-gnss-host is active; not enabling always-on gps-nmea or the legacy injector"
+	echo "host fix: $(cat /run/waydroid-host-stack/gps-fix 2>/dev/null || echo NONE)"
 else
-	PROBLEMS="$PROBLEMS gps-inject-failed"
+	systemctl is-active --quiet waydroid-geoclue-fix.service || { journalctl -u waydroid-geoclue-fix -n 20 --no-pager; PROBLEMS="$PROBLEMS geoclue-fix-not-active"; }
+	# Ask ModemManager for GNSS too (works without SIM here; GeoClue's modem-gps uses it).
+	mmcli -m any --location-enable-gps-nmea --location-enable-gps-raw 2>&1 || echo "WARN: mmcli GNSS enable failed (GeoClue WiFi/IP fallback still works)"
+	i=0
+	while [ ! -s /run/waydroid-host-stack/gps-fix ] && [ "$i" -lt 60 ]; do i=$((i + 2)); sleep 2; done
+	echo "host fix: $(cat /run/waydroid-host-stack/gps-fix 2>/dev/null || echo NONE)"
+	whs_container_thaw || PROBLEMS="$PROBLEMS container-not-running"
+	if "$SBINDIR/waydroid-gps-inject.sh" once; then
+		gsh 'dumpsys location | grep -iE "last location|test provider|gps provider" | head -12' || true
+	else
+		PROBLEMS="$PROBLEMS gps-inject-failed"
+	fi
 fi
 
 fi

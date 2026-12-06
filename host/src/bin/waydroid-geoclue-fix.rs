@@ -1,10 +1,15 @@
-//! Keep a GeoClue2 client alive on the system bus and mirror every location
+//! Legacy always-on GeoClue client. Prefer `waydroid-gnss-host`, which starts
+//! GNSS only while the guest reports location demand. Do not run both: two
+//! clients keep ModemManager gps-nmea up. The CLI below is unchanged so
+//! existing units and tests keep working.
+//!
+//! Keeps a GeoClue2 client alive on the system bus and mirrors every location
 //! update into a small state file for the root Waydroid GPS injector.
 //!
 //! Replaces the python3+dbus reader in waydroid-gps-forward.sh (image-based
-//! hosts have no python3). Runs as root from waydroid-geoclue-fix.service; the
-//! DesktopId must be allowed in geoclue's config
-//! (/etc/geoclue/conf.d/90-waydroid-host-stack.conf, system=true).
+//! hosts have no python3). The systemd unit runs as the Waydroid session user
+//! (Start() as root never replies). The DesktopId must be allowed in geoclue's
+//! config (/etc/geoclue/conf.d/90-waydroid-host-stack.conf, system=true).
 //!
 //! Output (atomic rename), one line:
 //!   lat|lon|accuracy_m|altitude_m|speed_mps|heading_deg|unix_ts|description

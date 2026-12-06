@@ -11,6 +11,10 @@ echo "=== gps-inject selftest ==="
 if ! sh "$ROOT/tests/gps-inject-selftest.sh"; then
   fail=1
 fi
+echo "=== gnss-on-demand install selftest ==="
+if ! sh "$ROOT/tests/gnss-on-demand-install-selftest.sh"; then
+  fail=1
+fi
 echo "=== lineage-guard selftest ==="
 if ! sh "$ROOT/tests/lineage-guard-selftest.sh"; then
   fail=1

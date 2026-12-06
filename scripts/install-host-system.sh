@@ -5,12 +5,14 @@
 #
 # Installs:
 #   $BINDIR      waydroid-bt-host, waydroid-bt-ping, waydroid-bt-jni-patch, waydroid-geoclue-fix
+#                waydroid-gnss-host when that binary is already built (not enabled here)
 #   $LIBEXECDIR  waydroid-bt-guest-probe
 #   $SBINDIR     root helpers (+ $SBINDIR/lib/*.sh)
 #   $UNITDIR     waydroid-bt-host.service, waydroid-bt-inject.{service,timer},
 #                waydroid-bt-lxc-include.{service,path},
 #                waydroid-run-xdg.{service,path},
 #                waydroid-geoclue-fix.service, waydroid-gps-inject.service,
+#                waydroid-gnss-host.service (staged only; install-gnss-on-demand.sh enables it),
 #                waydroid-container.service.d/50-waydroid-bt.conf
 #   $SYSCONFDIR  lxc-mount.conf (+ device.conf)
 #
@@ -123,6 +125,7 @@ UNITS="waydroid-bt-host.service waydroid-bt-inject.service waydroid-bt-inject.ti
 waydroid-bt-lxc-include.service waydroid-bt-lxc-include.path
 waydroid-run-xdg.service waydroid-run-xdg.path
 waydroid-geoclue-fix.service waydroid-gps-inject.service
+waydroid-gnss-host.service
 waydroid-bt-attach-watchdog.service waydroid-bt-attach-watchdog.timer"
 SBIN_SCRIPTS="waydroid-bt-inject-socket.sh waydroid-bt-session-hook.sh waydroid-bt-session-restart.sh
 waydroid-bt-attach-watchdog.sh
@@ -136,7 +139,7 @@ stage() {
 	echo "=== stage host files (DESTDIR=${D:-/}) ==="
 	whs_print_paths
 
-	for b in waydroid-bt-host waydroid-bt-ping waydroid-bt-jni-patch waydroid-geoclue-fix; do
+	for b in waydroid-bt-host waydroid-bt-ping waydroid-bt-jni-patch waydroid-geoclue-fix waydroid-gnss-host; do
 		if src=$(find_bin "$b"); then
 			run install -Dm0755 "$src" "$D$BINDIR/$b"
 		elif [ "$b" = waydroid-bt-host ]; then
@@ -172,6 +175,7 @@ stage() {
 	for u in waydroid-bt-lxc-include.service waydroid-bt-lxc-include.path \
 		waydroid-run-xdg.service waydroid-run-xdg.path \
 		waydroid-geoclue-fix.service waydroid-gps-inject.service \
+		waydroid-gnss-host.service \
 		waydroid-bt-attach-watchdog.service waydroid-bt-attach-watchdog.timer; do
 		subst "$ROOT/packaging/systemd/$u" "$D$UNITDIR/$u"
 	done
@@ -211,21 +215,27 @@ activate() {
 	run systemctl enable waydroid-bt-attach-watchdog.service
 	# GeoClue re-reads conf.d only on restart (it is D-Bus activated; cheap).
 	run systemctl try-restart geoclue.service || true
-	run systemctl enable waydroid-geoclue-fix.service waydroid-gps-inject.service
-	run systemctl restart waydroid-geoclue-fix.service waydroid-gps-inject.service
+	# GNSS-on-demand replaces these two. A later host reinstall must not
+	# turn the always-on client back on while the new unit is enabled.
+	if systemctl is-enabled --quiet waydroid-gnss-host.service 2>/dev/null; then
+		echo "waydroid-gnss-host is enabled; leaving always-on GPS units disabled"
+	else
+		run systemctl enable waydroid-geoclue-fix.service waydroid-gps-inject.service
+		run systemctl restart waydroid-geoclue-fix.service waydroid-gps-inject.service
+	fi
 	run "$SBINDIR/waydroid-bt-apply-lxc-include.sh" || true
 	echo "Restart Waydroid to pick up the LXC mount:"
 	echo "  waydroid session stop; sudo systemctl restart waydroid-container; waydroid session start"
 }
 
 uninstall() {
-	for u in waydroid-bt-attach-watchdog.timer waydroid-bt-attach-watchdog.service waydroid-gps-inject.service waydroid-geoclue-fix.service waydroid-bt-inject.timer waydroid-run-xdg.path waydroid-bt-lxc-include.path waydroid-bt-host.service; do
+	for u in waydroid-bt-attach-watchdog.timer waydroid-bt-attach-watchdog.service waydroid-gnss-host.service waydroid-gps-inject.service waydroid-geoclue-fix.service waydroid-bt-inject.timer waydroid-run-xdg.path waydroid-bt-lxc-include.path waydroid-bt-host.service; do
 		run systemctl disable --now "$u" 2>/dev/null || true
 	done
 	for u in $UNITS; do run rm -f "$UNITDIR/$u"; done
 	run rm -f "$UNITDIR/waydroid-container.service.d/50-waydroid-bt.conf"
 	run rmdir "$UNITDIR/waydroid-container.service.d" 2>/dev/null || true
-	for b in waydroid-bt-host waydroid-bt-ping waydroid-bt-jni-patch waydroid-geoclue-fix; do run rm -f "$BINDIR/$b"; done
+	for b in waydroid-bt-host waydroid-bt-ping waydroid-bt-jni-patch waydroid-geoclue-fix waydroid-gnss-host; do run rm -f "$BINDIR/$b"; done
 	run rm -f "$LIBEXECDIR/waydroid-bt-guest-probe"
 	for s in $SBIN_SCRIPTS; do run rm -f "$SBINDIR/$s"; done
 	run rm -rf "$SBINDIR/lib" "$SBINDIR/guest-hal"
