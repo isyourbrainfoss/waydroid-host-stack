@@ -201,6 +201,9 @@ message AdvReportEvent {
   map<string, bytes> service_data = 7;
   repeated string service_uuids = 8;
   bytes raw_adv = 9;
+  // Scan-response AD structures (legacy, <= 31 bytes). Guests that know it
+  // send it as the SCAN_RSP report after raw_adv; older guests ignore it.
+  bytes scan_rsp = 10;
 }
 
 // ---------------------------------------------------------------------------

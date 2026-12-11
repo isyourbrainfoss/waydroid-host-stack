@@ -899,9 +899,9 @@ impl BridgeService {
     pub async fn emit_adv(&self, session_id: u32, snap: crate::bluez::AdvSnapshot) {
         // Real AD structures (exact 16/32/128-bit UUIDs, service data,
         // manufacturer data) so guest scan filters match. The guest HAL uses
-        // raw_adv as-is when present; only the ADV part (<= 31 bytes) is sent
-        // because the HAL uses one payload for ADV and SCAN_RSP.
-        let raw_adv = crate::adv::build(&crate::adv::AdInput {
+        // raw_adv as-is when present and sends scan_rsp as the SCAN_RSP report
+        // (older guests ignore scan_rsp and repeat raw_adv).
+        let ad = crate::adv::build(&crate::adv::AdInput {
             flags: snap.adv_flags,
             name: &snap.name,
             address: &snap.address,
@@ -909,8 +909,7 @@ impl BridgeService {
             service_data: crate::adv::service_data_vec(&snap.service_data),
             manufacturer: snap.manufacturer_entries.clone(),
             extra_ad: snap.extra_ad.clone(),
-        })
-        .adv;
+        });
         let env = event_envelope(event::Payload::AdvReport(AdvReportEvent {
             session_id,
             address: Some(BtAddress {
@@ -927,7 +926,8 @@ impl BridgeService {
                 .map(|(k, v)| (k, Bytes::from(v)))
                 .collect(),
             service_uuids: snap.service_uuids,
-            raw_adv: Bytes::from(raw_adv),
+            raw_adv: Bytes::from(ad.adv),
+            scan_rsp: Bytes::from(ad.scan_rsp),
         }));
         self.emit(env).await;
     }

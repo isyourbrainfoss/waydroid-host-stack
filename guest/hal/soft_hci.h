@@ -58,7 +58,12 @@ class SoftHci {
   // LE advertising report; optional EIR (default false — safer for Hue-class BLE).
   void inject_bridged_device(const uint8_t addr_le[6], uint8_t addr_type, int8_t rssi,
                             const Packet& adv_data, const std::string& name,
-                            uint8_t event_type = 0x00, bool inject_eir = false);
+                            uint8_t event_type = 0x00, bool inject_eir = false,
+                            const Packet& scan_rsp = Packet());
+
+  // Length of the longest prefix of whole AD structures that fits in max bytes
+  // (never cuts an AD structure, so a UUID is never truncated).
+  static size_t ad_whole_prefix(const Packet& ad, size_t max);
 
   // Complete a pending LE Create Connection (LE Meta Connection Complete).
   // Clears le_create_pending. status 0 = success; non-zero = stack-safe fail.

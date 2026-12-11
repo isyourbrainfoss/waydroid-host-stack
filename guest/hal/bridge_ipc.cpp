@@ -1,6 +1,8 @@
 #include "bridge_ipc.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -437,6 +439,12 @@ bool BridgeIpc::parse_adv_report(const uint8_t* data, size_t len, BridgeAdv* out
               if (!read_varint(ar, alen, k, l3)) return false;
               if (k + l3 > alen) return false;
               adv.raw_adv.assign(ar + k, ar + k + static_cast<size_t>(l3));
+              k += static_cast<size_t>(l3);
+            } else if (f3 == 10 && w3 == 2) {
+              uint64_t l3;
+              if (!read_varint(ar, alen, k, l3)) return false;
+              if (k + l3 > alen) return false;
+              adv.scan_rsp.assign(ar + k, ar + k + static_cast<size_t>(l3));
               k += static_cast<size_t>(l3);
             } else if (!skip_field(ar, alen, k, w3)) {
               return false;
@@ -1547,33 +1555,59 @@ std::vector<uint8_t> build_adv_payload(const BridgeAdv& adv) {
       ad.insert(ad.end(), adv.manufacturer_data.begin(), adv.manufacturer_data.end());
     }
   }
-  // Include 16-bit service UUIDs when they fit (helps filtered BLE scanners).
-  std::vector<uint8_t> uuid16;
-  for (const auto& u : adv.service_uuids) {
-    // Accept "180f" or full "0000180f-0000-1000-8000-00805f9b34fb"
-    std::string hex;
-    if (u.size() >= 8 && u[4] == '-') {
-      hex = u.substr(4, 4);  // 16-bit from Bluetooth base UUID
-    } else if (u.size() == 4) {
-      hex = u;
-    } else if (u.size() == 36 && u[8] == '-') {
-      hex = u.substr(4, 4);
+  // Service UUIDs in their exact size: 16/32-bit for Bluetooth base UUIDs,
+  // 128-bit otherwise. Whole UUIDs only - never shorten a 128-bit UUID (the
+  // old code turned 18fa8491-... into a bogus 16-bit 0x8491).
+  std::vector<uint8_t> u16, u32, u128;
+  static const char kBase[] = "-0000-1000-8000-00805f9b34fb";
+  auto hexval = [](const std::string& h, unsigned long* v) {
+    if (h.empty()) return false;
+    for (char c : h) if (!std::isxdigit(static_cast<unsigned char>(c))) return false;
+    *v = std::strtoul(h.c_str(), nullptr, 16);
+    return true;
+  };
+  for (const auto& raw : adv.service_uuids) {
+    std::string u;
+    for (char c : raw) u.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    unsigned long v = 0;
+    if (u.size() == 4 && hexval(u, &v)) {
+      u16.push_back(v & 0xff); u16.push_back((v >> 8) & 0xff);
+    } else if (u.size() == 36 && u[8] == '-' && u[13] == '-' && u[18] == '-' && u[23] == '-') {
+      if (u.compare(8, std::string::npos, kBase) == 0 && hexval(u.substr(0, 8), &v)) {
+        if (v <= 0xffff) {
+          u16.push_back(v & 0xff); u16.push_back((v >> 8) & 0xff);
+        } else {
+          for (int s = 0; s < 4; s++) u32.push_back((v >> (8 * s)) & 0xff);
+        }
+      } else {
+        std::string hex;
+        for (char c : u) if (c != '-') hex.push_back(c);
+        if (hex.size() != 32) continue;
+        uint8_t be[16];
+        bool ok = true;
+        for (int k = 0; k < 16 && ok; k++) {
+          unsigned long bv = 0;
+          ok = hexval(hex.substr(k * 2, 2), &bv);
+          be[k] = static_cast<uint8_t>(bv);
+        }
+        if (!ok) continue;
+        for (int k = 15; k >= 0; k--) u128.push_back(be[k]);  // little-endian on air
+      }
     }
-    if (hex.size() != 4) continue;
-    unsigned int v = 0;
-    if (std::sscanf(hex.c_str(), "%x", &v) != 1) continue;
-    uuid16.push_back(static_cast<uint8_t>(v & 0xff));
-    uuid16.push_back(static_cast<uint8_t>((v >> 8) & 0xff));
-    if (uuid16.size() >= 12) break;  // keep AD short
   }
-  if (!uuid16.empty()) {
+  auto put_list = [&ad](uint8_t complete_type, size_t size, const std::vector<uint8_t>& all) {
+    if (all.empty()) return;
     const size_t room = (ad.size() < 31) ? (31 - ad.size()) : 0;
-    if (room >= 2 + uuid16.size()) {
-      ad.push_back(static_cast<uint8_t>(1 + uuid16.size()));
-      ad.push_back(0x03);  // Complete List of 16-bit Service UUIDs
-      ad.insert(ad.end(), uuid16.begin(), uuid16.end());
-    }
-  }
+    if (room < 2 + size) return;
+    const size_t n = std::min((room - 2) / size, all.size() / size);
+    const bool complete = n * size == all.size();
+    ad.push_back(static_cast<uint8_t>(1 + n * size));
+    ad.push_back(complete ? complete_type : static_cast<uint8_t>(complete_type - 1));
+    ad.insert(ad.end(), all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n * size));
+  };
+  put_list(0x03, 2, u16);
+  put_list(0x05, 4, u32);
+  put_list(0x07, 16, u128);
   return ad;
 }
 

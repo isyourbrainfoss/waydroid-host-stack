@@ -34,6 +34,8 @@ struct BridgeAdv {
   std::string name;
   bool connectable = true;
   std::vector<uint8_t> raw_adv;
+  // AdvReportEvent.scan_rsp (field 10): sent as the SCAN_RSP report when present.
+  std::vector<uint8_t> scan_rsp;
   std::vector<uint8_t> manufacturer_data;
   std::vector<std::string> service_uuids;
 };

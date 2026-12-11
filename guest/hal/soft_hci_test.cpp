@@ -1363,7 +1363,144 @@ static void test_prepared_long_write_reassembled() {
   printf("ok prepared_long_write_reassembled len=%zu\n", written.size());
 }
 
+
+static Packet adv_payload_of(const Packet& e) {
+  // e: 3E plen 02 01 type atype addr6 dlen data rssi
+  return Packet(e.begin() + 13, e.begin() + 13 + e[12]);
+}
+
+static Packet uuid128_ad(const char* hex32_be) {
+  Packet ad = {17, 0x07};
+  uint8_t be[16];
+  for (int k = 0; k < 16; k++) {
+    unsigned v = 0;
+    sscanf(hex32_be + 2 * k, "%2x", &v);
+    be[k] = static_cast<uint8_t>(v);
+  }
+  for (int k = 15; k >= 0; k--) ad.push_back(be[k]);
+  return ad;
+}
+
+static void test_swipbox_scan_rsp_two_128bit_uuids() {
+  // SwipBox locker: ADV = flags + name + 128-bit service UUID (filter),
+  // SCAN_RSP = 128-bit locker id UUID. GD appends SCAN_RSP to ADV.
+  Packet adv = {0x02, 0x01, 0x06, 0x08, 0x09, 'S', 'w', 'i', 'p', 'B', 'o', 'x'};
+  Packet svc = uuid128_ad("18fa84910ac484210677329c013f34a0");
+  adv.insert(adv.end(), svc.begin(), svc.end());
+  Packet rsp = uuid128_ad("000000007050" "4e45002550080000001a");  // 32 hex digits
+  assert(adv.size() == 30 && rsp.size() == 18);
+  std::vector<Packet> events;
+  SoftHci hci;
+  hci.set_event_sink([&](const Packet& e) { events.push_back(e); });
+  uint8_t addr[6] = {1, 2, 3, 4, 5, 6};
+  hci.inject_bridged_device(addr, 0, -70, adv, "SwipBox", 0x00, false, rsp);
+  assert(events.size() == 2);
+  assert(events[0][4] == 0x00 && adv_payload_of(events[0]) == adv);
+  assert(events[1][4] == 0x04 && adv_payload_of(events[1]) == rsp);
+  printf("ok swipbox_scan_rsp_two_128bit_uuids\n");
+}
+
+static void test_tesla_like_no_scan_rsp_repeats_adv() {
+  // Old host / no overflow: SCAN_RSP repeats the ADV payload (known-good Tesla path).
+  Packet adv = {0x02, 0x01, 0x06, 0x13, 0x09};
+  const char* n = "S07fddb4345403f66C";
+  adv.insert(adv.end(), n, n + 18);
+  adv.insert(adv.end(), {0x05, 0x03, 0x22, 0x11, 0x0a, 0x18});
+  assert(adv.size() == 29);
+  std::vector<Packet> events;
+  SoftHci hci;
+  hci.set_event_sink([&](const Packet& e) { events.push_back(e); });
+  uint8_t addr[6] = {1, 2, 3, 4, 5, 6};
+  hci.inject_bridged_device(addr, 0, -60, adv, n, 0x00, false);
+  assert(events.size() == 2);
+  assert(adv_payload_of(events[0]) == adv && adv_payload_of(events[1]) == adv);
+  assert(events[1][4] == 0x04);
+  printf("ok tesla_like_no_scan_rsp_repeats_adv\n");
+}
+
+static void test_adv_report_never_cuts_ad_structure() {
+  // 3 + 18 + 18 = 39 bytes: the second 128-bit UUID AD must be dropped whole.
+  Packet ad = {0x02, 0x01, 0x06};
+  Packet a = uuid128_ad("18fa84910ac484210677329c013f34a0");
+  Packet b = uuid128_ad("000000007050" "4e45002550080000001a");
+  ad.insert(ad.end(), a.begin(), a.end());
+  ad.insert(ad.end(), b.begin(), b.end());
+  uint8_t addr[6] = {1, 2, 3, 4, 5, 6};
+  Packet e = SoftHci::make_le_advertising_report(addr, 0, -50, ad, 0x00);
+  assert(e[12] == 21);
+  assert(SoftHci::ad_whole_prefix(ad, 31) == 21);
+  assert(SoftHci::ad_whole_prefix(Packet{0x02, 0x01, 0x06}, 31) == 3);
+  printf("ok adv_report_never_cuts_ad_structure\n");
+}
+
+static void test_fallback_payload_128bit_exact() {
+  BridgeAdv adv;
+  adv.name = "SwipBox";
+  adv.service_uuids = {"18fa8491-0ac4-8421-0677-329c013f34a0"};
+  Packet p = waydroid_bt::build_adv_payload(adv);
+  assert(p.size() <= 31);
+  bool has16 = false, has128 = false, bogus = false;
+  Packet svc = uuid128_ad("18fa84910ac484210677329c013f34a0");
+  for (size_t i = 0; i < p.size() && p[i];) {
+    uint8_t len = p[i], t = p[i + 1];
+    Packet d(p.begin() + i + 2, p.begin() + i + 1 + len);
+    if (t == 0x03 || t == 0x02) {
+      for (size_t k = 0; k + 1 < d.size(); k += 2) {
+        uint16_t v = d[k] | (d[k + 1] << 8);
+        if (v == 0x180f) has16 = true;
+        if (v == 0x8491) bogus = true;
+      }
+    }
+    if ((t == 0x07 || t == 0x06) && Packet(svc.begin() + 2, svc.end()) == d) has128 = true;
+    i += 1 + len;
+  }
+  assert(has128 && !bogus && !has16);
+  // 16-bit base UUID stays 16-bit.
+  BridgeAdv a16;
+  a16.service_uuids = {"0000180f-0000-1000-8000-00805f9b34fb"};
+  Packet q = waydroid_bt::build_adv_payload(a16);
+  const Packet want16 = {0x03, 0x03, 0x0f, 0x18};
+  assert(std::search(q.begin(), q.end(), want16.begin(), want16.end()) != q.end());
+  // A 128-bit UUID that does not fit is left out whole (never shortened).
+  BridgeAdv big;
+  big.name = "A very long device name!";
+  big.service_uuids = {"18fa8491-0ac4-8421-0677-329c013f34a0"};
+  Packet r = waydroid_bt::build_adv_payload(big);
+  assert(r.size() <= 31);
+  for (size_t i = 0; i < r.size() && r[i]; i += 1 + r[i]) assert(r[i + 1] != 0x03 && r[i + 1] != 0x07);
+  printf("ok fallback_payload_128bit_exact\n");
+}
+
+static void test_parse_adv_report_scan_rsp_field() {
+  const std::string addr = "AA:BB:CC:DD:EE:FF";
+  std::vector<uint8_t> bt_addr = {0x0a, static_cast<uint8_t>(addr.size())};
+  bt_addr.insert(bt_addr.end(), addr.begin(), addr.end());
+  std::vector<uint8_t> adv;
+  adv.push_back(0x12);
+  adv.push_back(static_cast<uint8_t>(bt_addr.size()));
+  adv.insert(adv.end(), bt_addr.begin(), bt_addr.end());
+  adv.push_back(0x4a);  // field 9 raw_adv
+  adv.push_back(3);
+  adv.insert(adv.end(), {0x02, 0x01, 0x06});
+  adv.push_back(0x52);  // field 10 scan_rsp
+  adv.push_back(4);
+  adv.insert(adv.end(), {0x03, 0x03, 0x0f, 0x18});
+  std::vector<uint8_t> event = {0x12, static_cast<uint8_t>(adv.size())};
+  event.insert(event.end(), adv.begin(), adv.end());
+  std::vector<uint8_t> env = {0x22, static_cast<uint8_t>(event.size())};
+  env.insert(env.end(), event.begin(), event.end());
+  BridgeAdv out;
+  assert(BridgeIpc::parse_adv_report(env.data(), env.size(), &out));
+  assert(out.raw_adv.size() == 3 && out.scan_rsp.size() == 4 && out.scan_rsp[2] == 0x0f);
+  printf("ok parse_adv_report_scan_rsp_field\n");
+}
+
 int main() {
+  test_swipbox_scan_rsp_two_128bit_uuids();
+  test_tesla_like_no_scan_rsp_repeats_adv();
+  test_adv_report_never_cuts_ad_structure();
+  test_fallback_payload_128bit_exact();
+  test_parse_adv_report_scan_rsp_field();
   test_prepared_long_write_reassembled();
   test_notification_during_write_is_queued();
   test_link_lost_event_parsed_and_taken_once();

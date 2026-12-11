@@ -408,11 +408,11 @@ void BluetoothHci::scanWorker() {
     const uint8_t hci_addr_type = waydroid_bt::proto_address_type_to_hci(adv.address_type);
     // LE advertising only by default — EIR made Fluoride classic-pair BLE lamps and crash.
     soft_.inject_bridged_device(addr, hci_addr_type, adv.rssi, payload, adv.name, evt_type,
-                                /*inject_eir=*/false);
-    ALOGI("Soft HCI bridge DEVICE %s proto_at=%u hci_at=%u rssi=%d name='%s' dlen=%zu inquiry=%d eir=0",
+                                /*inject_eir=*/false, adv.scan_rsp);
+    ALOGI("Soft HCI bridge DEVICE %s proto_at=%u hci_at=%u rssi=%d name='%s' dlen=%zu slen=%zu inquiry=%d eir=0",
           adv.address.c_str(), static_cast<unsigned>(adv.address_type),
           static_cast<unsigned>(hci_addr_type), static_cast<int>(adv.rssi), adv.name.c_str(),
-          payload.size(), soft_.inquiry_active() ? 1 : 0);
+          payload.size(), adv.scan_rsp.size(), soft_.inquiry_active() ? 1 : 0);
   }
 
   if (session != 0 && ipc.connected()) {

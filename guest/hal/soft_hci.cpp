@@ -314,7 +314,8 @@ void SoftHci::inject_extended_inquiry_result(const uint8_t addr_le[6], int8_t rs
 
 void SoftHci::inject_bridged_device(const uint8_t addr_le[6], uint8_t addr_type, int8_t rssi,
                                     const Packet& adv_data, const std::string& name,
-                                    uint8_t event_type, bool inject_eir) {
+                                    uint8_t event_type, bool inject_eir,
+                                    const Packet& scan_rsp) {
   // AOSP GD le_scanning_manager (process_advertising_package_content):
   //   ADV_IND / ADV_SCAN_IND are scannable → cache payload and WAIT for SCAN_RESPONSE
   //   before OnScanResult. Soft HCI has no radio, so without a synthetic scan
@@ -327,8 +328,12 @@ void SoftHci::inject_bridged_device(const uint8_t addr_le[6], uint8_t addr_type,
 
   if (event_type == kAdvInd || event_type == kAdvScanInd) {
     inject_le_advertising_report(addr_le, addr_type, rssi, adv_data, event_type);
-    // Complete the scannable pair so GD delivers OnScanResult (name in either PDU).
-    inject_le_advertising_report(addr_le, addr_type, rssi, adv_data, kScanRsp);
+    // Complete the scannable pair so GD delivers OnScanResult. GD appends the
+    // SCAN_RSP data to the ADV data, like a real radio. Host-provided scan_rsp
+    // carries what did not fit in 31 bytes (e.g. a second 128-bit UUID);
+    // without it repeat the ADV payload (old behaviour).
+    inject_le_advertising_report(addr_le, addr_type, rssi, scan_rsp.empty() ? adv_data : scan_rsp,
+                                 kScanRsp);
   } else {
     inject_le_advertising_report(addr_le, addr_type, rssi, adv_data, event_type);
   }
@@ -447,11 +452,23 @@ Packet SoftHci::make_le_connection_complete(uint8_t status, uint16_t handle, uin
   return e;
 }
 
+size_t SoftHci::ad_whole_prefix(const Packet& ad, size_t max) {
+  size_t i = 0;
+  while (i < ad.size()) {
+    const size_t len = ad[i];
+    if (len == 0) break;
+    if (i + 1 + len > ad.size() || i + 1 + len > max) break;
+    i += 1 + len;
+  }
+  return i;
+}
+
 Packet SoftHci::make_le_advertising_report(const uint8_t addr_le[6], uint8_t addr_type, int8_t rssi,
                                            const Packet& adv_data, uint8_t event_type) {
   // HCI LE Meta Event 0x3E / Subevent 0x02 LE Advertising Report
   Packet e;
-  const size_t data_len = adv_data.size() > 31 ? 31 : adv_data.size();
+  // Legacy max is 31 bytes; cut only between whole AD structures.
+  const size_t data_len = ad_whole_prefix(adv_data, 31);
   // params: subevent(1) + num(1) + event_type(1) + addr_type(1) + addr(6) + dlen(1) + data + rssi(1)
   const uint8_t plen = static_cast<uint8_t>(2 + 1 + 1 + 6 + 1 + data_len + 1);
   e.push_back(0x3E);
