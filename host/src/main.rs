@@ -1,5 +1,6 @@
 //! waydroid-bt-host — BlueZ-backed bridge for Waydroid Bluetooth (LE-first).
 
+mod adv;
 mod bluez;
 mod discovery;
 mod ipc;
@@ -106,12 +107,17 @@ async fn main() -> Result<()> {
             tokio::spawn(async move {
                 while sig.recv().await.is_some() {
                     let n = bluez_kick.kick();
-                    info!(pending_passive_waits = n, "kick (SIGUSR1): active connect requested");
+                    info!(
+                        pending_passive_waits = n,
+                        "kick (SIGUSR1): active connect requested"
+                    );
                 }
             });
             if let Some(dir) = args.socket.parent() {
                 let f = dir.join("features");
-                if let Err(e) = std::fs::write(&f, crate::linkpolicy::features_line(std::process::id())) {
+                if let Err(e) =
+                    std::fs::write(&f, crate::linkpolicy::features_line(std::process::id()))
+                {
                     tracing::warn!(error = %e, "could not write features file");
                 }
             }

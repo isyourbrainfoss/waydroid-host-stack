@@ -202,7 +202,10 @@ impl BridgeService {
                 }
             }
             RequestKind::Disconnect(dev) => {
-                self.owned_links.lock().await.remove(&dev.to_ascii_uppercase());
+                self.owned_links
+                    .lock()
+                    .await
+                    .remove(&dev.to_ascii_uppercase());
             }
             _ => {}
         }
@@ -284,7 +287,9 @@ impl BridgeService {
         let dev = device_id.to_string();
         let key2 = key.clone();
         let threshold = crate::linkpolicy::early_drop_threshold(
-            std::env::var(crate::linkpolicy::EARLY_DROP_ENV).ok().as_deref(),
+            std::env::var(crate::linkpolicy::EARLY_DROP_ENV)
+                .ok()
+                .as_deref(),
         );
         let h = tokio::spawn(async move {
             let mut retried = false;
@@ -584,9 +589,11 @@ impl BridgeService {
                 let connected = self.bluez.is_connected(&req.device_id).await;
                 let reconnecting = self.reconnecting.lock().await.contains(&dkey);
                 let since_drop = self.last_drop.lock().await.get(&dkey).map(|t| t.elapsed());
-                let streams =
-                    notify_task_keys_for_device(self.notify_tasks.lock().await.keys(), &req.device_id)
-                        .len();
+                let streams = notify_task_keys_for_device(
+                    self.notify_tasks.lock().await.keys(),
+                    &req.device_id,
+                )
+                .len();
                 let kind = crate::linkpolicy::disconnect_kind(
                     connected,
                     reconnecting,
@@ -630,43 +637,47 @@ impl BridgeService {
                     h.abort();
                 }
                 match self.bluez.disconnect(&req.device_id).await {
-                Ok(()) => {
-                    // Abort all notify streams for this device.
-                    {
-                        let mut tasks = self.notify_tasks.lock().await;
-                        let keys = notify_task_keys_for_device(tasks.keys(), &req.device_id);
-                        for k in keys {
-                            if let Some(h) = tasks.remove(&k) {
-                                h.abort();
+                    Ok(()) => {
+                        // Abort all notify streams for this device.
+                        {
+                            let mut tasks = self.notify_tasks.lock().await;
+                            let keys = notify_task_keys_for_device(tasks.keys(), &req.device_id);
+                            for k in keys {
+                                if let Some(h) = tasks.remove(&k) {
+                                    h.abort();
+                                }
                             }
                         }
+                        self.emit(event_envelope(event::Payload::ConnectionState(
+                            ConnectionStateEvent {
+                                device_id: req.device_id.clone(),
+                                address: None,
+                                state: ConnectionState::Disconnected as i32,
+                                reason: "guest disconnect".into(),
+                            },
+                        )))
+                        .await;
+                        ok_response(
+                            request_id,
+                            response::Result::Disconnect(
+                                waydroid_bt_protocol::DisconnectResponse {},
+                            ),
+                        )
                     }
-                    self.emit(event_envelope(event::Payload::ConnectionState(
-                        ConnectionStateEvent {
-                            device_id: req.device_id.clone(),
-                            address: None,
-                            state: ConnectionState::Disconnected as i32,
-                            reason: "guest disconnect".into(),
-                        },
-                    )))
-                    .await;
-                    ok_response(
-                        request_id,
-                        response::Result::Disconnect(waydroid_bt_protocol::DisconnectResponse {}),
-                    )
-                }
-                Err(e) => err_response(request_id, ErrorCode::Bluez, e.to_string()),
+                    Err(e) => err_response(request_id, ErrorCode::Bluez, e.to_string()),
                 }
             }
-            request::Op::GattDiscover(req) => match self.bluez.gatt_discover(&req.device_id).await {
-                Ok(services) => ok_response(
-                    request_id,
-                    response::Result::GattDiscover(waydroid_bt_protocol::GattDiscoverResponse {
-                        services,
-                    }),
-                ),
-                Err(e) => err_response(request_id, ErrorCode::Bluez, e.to_string()),
-            },
+            request::Op::GattDiscover(req) => {
+                match self.bluez.gatt_discover(&req.device_id).await {
+                    Ok(services) => ok_response(
+                        request_id,
+                        response::Result::GattDiscover(
+                            waydroid_bt_protocol::GattDiscoverResponse { services },
+                        ),
+                    ),
+                    Err(e) => err_response(request_id, ErrorCode::Bluez, e.to_string()),
+                }
+            }
             request::Op::GattRead(req) => {
                 let svc = if req.service_uuid.is_empty() {
                     None
@@ -841,9 +852,11 @@ impl BridgeService {
                         .await;
                         ok_response(
                             request_id,
-                            response::Result::CreateBond(waydroid_bt_protocol::CreateBondResponse {
-                                state: state as i32,
-                            }),
+                            response::Result::CreateBond(
+                                waydroid_bt_protocol::CreateBondResponse {
+                                    state: state as i32,
+                                },
+                            ),
                         )
                     }
                     Err(e) => err_response(request_id, ErrorCode::Bluez, e.to_string()),
@@ -884,6 +897,20 @@ impl BridgeService {
 
     /// Forward advertisement snapshots as AdvReport events.
     pub async fn emit_adv(&self, session_id: u32, snap: crate::bluez::AdvSnapshot) {
+        // Real AD structures (exact 16/32/128-bit UUIDs, service data,
+        // manufacturer data) so guest scan filters match. The guest HAL uses
+        // raw_adv as-is when present; only the ADV part (<= 31 bytes) is sent
+        // because the HAL uses one payload for ADV and SCAN_RSP.
+        let raw_adv = crate::adv::build(&crate::adv::AdInput {
+            flags: snap.adv_flags,
+            name: &snap.name,
+            address: &snap.address,
+            service_uuids: &snap.service_uuids,
+            service_data: crate::adv::service_data_vec(&snap.service_data),
+            manufacturer: snap.manufacturer_entries.clone(),
+            extra_ad: snap.extra_ad.clone(),
+        })
+        .adv;
         let env = event_envelope(event::Payload::AdvReport(AdvReportEvent {
             session_id,
             address: Some(BtAddress {
@@ -900,7 +927,7 @@ impl BridgeService {
                 .map(|(k, v)| (k, Bytes::from(v)))
                 .collect(),
             service_uuids: snap.service_uuids,
-            raw_adv: Bytes::new(),
+            raw_adv: Bytes::from(raw_adv),
         }));
         self.emit(env).await;
     }
@@ -994,13 +1021,21 @@ mod tests {
         let dc = Envelope {
             request_id: 2,
             body: Some(envelope::Body::Request(waydroid_bt_protocol::Request {
-                op: Some(request::Op::Disconnect(waydroid_bt_protocol::DisconnectRequest {
-                    device_id: "aa:bb:cc:dd:ee:01".into(),
-                })),
+                op: Some(request::Op::Disconnect(
+                    waydroid_bt_protocol::DisconnectRequest {
+                        device_id: "aa:bb:cc:dd:ee:01".into(),
+                    },
+                )),
             })),
         };
-        assert_eq!(request_kind(&dc), RequestKind::Disconnect("aa:bb:cc:dd:ee:01".into()));
-        let empty = Envelope { request_id: 3, body: None };
+        assert_eq!(
+            request_kind(&dc),
+            RequestKind::Disconnect("aa:bb:cc:dd:ee:01".into())
+        );
+        let empty = Envelope {
+            request_id: 3,
+            body: None,
+        };
         assert_eq!(request_kind(&empty), RequestKind::Other);
     }
 
@@ -1008,14 +1043,16 @@ mod tests {
         Envelope {
             request_id: 4,
             body: Some(envelope::Body::Request(waydroid_bt_protocol::Request {
-                op: Some(request::Op::ConnectLe(waydroid_bt_protocol::ConnectLeRequest {
-                    address: Some(BtAddress {
-                        address: "AA:BB:CC:DD:EE:01".into(),
-                        address_type: 1,
-                    }),
-                    timeout_ms: 0,
-                    wait_passive,
-                })),
+                op: Some(request::Op::ConnectLe(
+                    waydroid_bt_protocol::ConnectLeRequest {
+                        address: Some(BtAddress {
+                            address: "AA:BB:CC:DD:EE:01".into(),
+                            address_type: 1,
+                        }),
+                        timeout_ms: 0,
+                        wait_passive,
+                    },
+                )),
             })),
         }
     }
@@ -1030,9 +1067,15 @@ mod tests {
 
     #[test]
     fn passive_wait_default_and_cap() {
-        assert_eq!(passive_wait(0), Duration::from_millis(PASSIVE_WAIT_DEFAULT_MS as u64));
+        assert_eq!(
+            passive_wait(0),
+            Duration::from_millis(PASSIVE_WAIT_DEFAULT_MS as u64)
+        );
         assert_eq!(passive_wait(90_000), Duration::from_secs(90));
-        assert_eq!(passive_wait(u32::MAX), Duration::from_millis(PASSIVE_WAIT_MAX_MS as u64));
+        assert_eq!(
+            passive_wait(u32::MAX),
+            Duration::from_millis(PASSIVE_WAIT_MAX_MS as u64)
+        );
     }
 
     #[test]
@@ -1044,7 +1087,10 @@ mod tests {
                 mtu: 23,
             }),
         );
-        assert_eq!(connect_le_device_id(&ok).as_deref(), Some("AA:BB:CC:DD:EE:01"));
+        assert_eq!(
+            connect_le_device_id(&ok).as_deref(),
+            Some("AA:BB:CC:DD:EE:01")
+        );
         let err = err_response(7, ErrorCode::Bluez, "device not found after 12.0s scan");
         assert_eq!(connect_le_device_id(&err), None);
     }
@@ -1057,7 +1103,10 @@ mod tests {
         m.insert("AA:BB:CC:DD:EE:03".to_string(), 6u64);
         assert_eq!(
             links_owned_by(&m, 5),
-            vec!["AA:BB:CC:DD:EE:01".to_string(), "AA:BB:CC:DD:EE:02".to_string()]
+            vec![
+                "AA:BB:CC:DD:EE:01".to_string(),
+                "AA:BB:CC:DD:EE:02".to_string()
+            ]
         );
         assert!(links_owned_by(&m, 9).is_empty());
     }
@@ -1088,7 +1137,8 @@ mod tests {
         ];
         let got = notify_task_keys_for_device(keys.iter(), "AA:BB:CC:DD:EE:01");
         assert_eq!(got.len(), 2);
-        assert!(got.iter().all(|k| k.to_ascii_uppercase().starts_with("AA:BB:CC:DD:EE:01:")));
+        assert!(got
+            .iter()
+            .all(|k| k.to_ascii_uppercase().starts_with("AA:BB:CC:DD:EE:01:")));
     }
 }
-

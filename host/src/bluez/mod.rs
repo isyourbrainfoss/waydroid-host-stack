@@ -423,7 +423,10 @@ impl BlueZ {
         if self.connected_device(adapter, want).await.is_some() {
             return;
         }
-        if let Err(e) = self.ensure_device_known(address, Duration::from_secs(6)).await {
+        if let Err(e) = self
+            .ensure_device_known(address, Duration::from_secs(6))
+            .await
+        {
             info!(error = %format!("{e:#}"), "kick: car not found in scan");
             return;
         }
@@ -435,8 +438,10 @@ impl BlueZ {
             }
         };
         match tokio::time::timeout(Duration::from_secs(8), dev.connect()).await {
-            Ok(Ok(())) => info!(after_ms = started.elapsed().as_millis() as u64,
-                                "kick: active connect ok"),
+            Ok(Ok(())) => info!(
+                after_ms = started.elapsed().as_millis() as u64,
+                "kick: active connect ok"
+            ),
             Ok(Err(e)) => info!(error = %e, after_ms = started.elapsed().as_millis() as u64,
                                 "kick: active connect failed"),
             Err(_) => {
@@ -633,11 +638,12 @@ impl BlueZ {
             }
             // Device events for the existing object (Connected flips there).
             let mut dev_events = match adapter.device(want) {
-                Ok(d) if adapter
-                    .device_addresses()
-                    .await
-                    .map(|v| v.contains(&want))
-                    .unwrap_or(false) =>
+                Ok(d)
+                    if adapter
+                        .device_addresses()
+                        .await
+                        .map(|v| v.contains(&want))
+                        .unwrap_or(false) =>
                 {
                     d.events().await.ok().map(Box::pin)
                 }
@@ -695,7 +701,11 @@ impl BlueZ {
         info!(%id, after_s = format!("{:.1}", started.elapsed().as_secs_f32()),
               "LE device connected (kernel auto-connect): handing to guest now");
         self.mark_link_up(&id).await;
-        self.inner.devices.lock().await.insert(id.clone(), connected.clone());
+        self.inner
+            .devices
+            .lock()
+            .await
+            .insert(id.clone(), connected.clone());
         let me = self.clone();
         let id2 = id.clone();
         tokio::spawn(async move {
@@ -851,7 +861,8 @@ impl BlueZ {
             return Ok(());
         }
         while let Some(ev) = events.next().await {
-            if let bluer::DeviceEvent::PropertyChanged(bluer::DeviceProperty::Connected(false)) = ev {
+            if let bluer::DeviceEvent::PropertyChanged(bluer::DeviceProperty::Connected(false)) = ev
+            {
                 return Ok(());
             }
         }
@@ -996,16 +1007,16 @@ impl BlueZ {
         if let Ok(device) = adapter.device(addr) {
             let _ = device.disconnect().await;
         }
-        adapter
-            .remove_device(addr)
-            .await
-            .context("remove_device")?;
+        adapter.remove_device(addr).await.context("remove_device")?;
         Ok(())
     }
 
     pub async fn list_bonds(&self) -> Result<Vec<BondedDevice>> {
         let adapter = self.adapter().await?;
-        let addrs = adapter.device_addresses().await.context("device_addresses")?;
+        let addrs = adapter
+            .device_addresses()
+            .await
+            .context("device_addresses")?;
         let mut out = Vec::new();
         for addr in addrs {
             let device = match adapter.device(addr) {
@@ -1036,13 +1047,10 @@ impl BlueZ {
         let adapter = self.adapter().await?;
         let device = adapter.device(address).context("device")?;
         let rssi = device.rssi().await.ok().flatten().unwrap_or(0) as i32;
-        let name = device
-            .alias()
-            .await
-            .unwrap_or_else(|_| {
-                // fallback empty; name() is async so use block-less default
-                String::new()
-            });
+        let name = device.alias().await.unwrap_or_else(|_| {
+            // fallback empty; name() is async so use block-less default
+            String::new()
+        });
         let name = if name.is_empty() {
             device.name().await.ok().flatten().unwrap_or_default()
         } else {
@@ -1068,20 +1076,37 @@ impl BlueZ {
             .into_iter()
             .map(|(u, d)| (u.to_string(), d))
             .collect();
-        let mfg = device
+        let mut mfg_entries: Vec<Vec<u8>> = device
             .manufacturer_data()
             .await
             .ok()
             .flatten()
             .map(|m| {
-                let mut out = Vec::new();
-                for (id, data) in m {
-                    out.extend_from_slice(&id.to_le_bytes());
-                    out.extend_from_slice(&data);
-                }
-                out
+                m.into_iter()
+                    .map(|(id, data)| {
+                        let mut e = id.to_le_bytes().to_vec();
+                        e.extend_from_slice(&data);
+                        e
+                    })
+                    .collect()
             })
             .unwrap_or_default();
+        mfg_entries.sort();
+        let mfg: Vec<u8> = mfg_entries.concat();
+        let adv_flags = device
+            .advertising_flags()
+            .await
+            .ok()
+            .flatten()
+            .and_then(|f| f.first().copied());
+        let mut extra_ad: Vec<(u8, Vec<u8>)> = device
+            .advertising_data()
+            .await
+            .ok()
+            .flatten()
+            .map(|m| m.into_iter().collect())
+            .unwrap_or_default();
+        extra_ad.sort();
 
         Ok(AdvSnapshot {
             address: address.to_string(),
@@ -1092,6 +1117,9 @@ impl BlueZ {
             manufacturer_data: mfg,
             service_data,
             service_uuids: uuids,
+            adv_flags,
+            manufacturer_entries: mfg_entries,
+            extra_ad,
         })
     }
 
@@ -1104,11 +1132,7 @@ impl BlueZ {
         if !device.is_connected().await.unwrap_or(false) {
             return Err(anyhow!("device not connected: {device_id}"));
         }
-        self.inner
-            .devices
-            .lock()
-            .await
-            .insert(key, device.clone());
+        self.inner.devices.lock().await.insert(key, device.clone());
         Ok(device)
     }
 
@@ -1155,6 +1179,12 @@ pub struct AdvSnapshot {
     pub manufacturer_data: Vec<u8>,
     pub service_data: HashMap<String, Vec<u8>>,
     pub service_uuids: Vec<String>,
+    /// BlueZ AdvertisingFlags (first byte), if known.
+    pub adv_flags: Option<u8>,
+    /// One entry per company: company id LE + data.
+    pub manufacturer_entries: Vec<Vec<u8>>,
+    /// BlueZ AdvertisingData (other AD types, raw).
+    pub extra_ad: Vec<(u8, Vec<u8>)>,
 }
 
 async fn map_service(service: &Service) -> Result<GattService> {
